@@ -193,8 +193,10 @@ export class AreenaUI {
       const option = document.createElement("option");
       option.value = value;
       option.textContent = text;
-      // The open list does not inherit the translucent background.
-      option.style.color = "#000";
+      // Both colours are set: the select's translucent background and white
+      // text would otherwise leave the open list hard to read.
+      option.style.color = "#fff";
+      option.style.backgroundColor = "#1c1c1c";
       select.appendChild(option);
     }
 
