@@ -1,4 +1,4 @@
-import type { TranslationProvider } from "../../global/types";
+import type { TranslationProvider } from "../../../global/types";
 import { SubtitleOverlay } from "./SubtitleOverlay/SubtitleOverlay";
 
 export class AreenaUI {
@@ -19,8 +19,7 @@ export class AreenaUI {
 
   private boundVideo: HTMLVideoElement | null = null;
 
-  private bumpHandler: (() => void) | null = null;
-  private pauseHandler: (() => void) | null = null;
+  private removeFallbackListeners: (() => void) | null = null;
 
   private domObserver: MutationObserver | null = null;
   private reattachRaf: number | null = null;
@@ -121,16 +120,6 @@ export class AreenaUI {
       this.reattachRaf = null;
     }
 
-    if (this.boundVideo && this.bumpHandler) {
-      this.boundVideo.removeEventListener("mousemove", this.bumpHandler);
-      this.boundVideo.removeEventListener("touchstart", this.bumpHandler);
-      this.boundVideo.removeEventListener("play", this.bumpHandler);
-    }
-
-    if (this.boundVideo && this.pauseHandler) {
-      this.boundVideo.removeEventListener("pause", this.pauseHandler);
-    }
-
     this.toggleBtn?.remove();
     this.providerSelect?.remove();
     this.toggleHost?.remove();
@@ -145,8 +134,6 @@ export class AreenaUI {
     this.onToggle = null;
     this.onProviderChange = null;
     this.boundVideo = null;
-    this.bumpHandler = null;
-    this.pauseHandler = null;
   };
 
   private cleanupStrayUi = (): void => {
@@ -281,18 +268,13 @@ export class AreenaUI {
       return;
     }
 
+    // Already floating, or still in a bar that is only temporarily hidden.
+    if (this.toggleHost?.isConnected) return;
+
+    // No control bar to live in: float the controls over the video instead.
     this.stopFallbackAutoHide();
-
-    if (
-      this.toggleHost &&
-      this.toggleHost.isConnected &&
-      this.toggleHost.parentElement &&
-      this.toggleHost.parentElement !== this.root
-    ) {
-      return;
-    }
-
-    this.toggleHost?.remove();
+    this.ensureFallbackHost();
+    this.startFallbackAutoHide(video);
   };
 
   private findControlBar = (video: HTMLVideoElement): HTMLElement | null => {
@@ -408,26 +390,32 @@ export class AreenaUI {
       }, 1800);
     };
 
-    if (!this.bumpHandler) {
-      this.bumpHandler = bump;
-      this.pauseHandler = () => this.showFallbackToggle();
+    const show = () => this.showFallbackToggle();
 
-      video.addEventListener("mousemove", this.bumpHandler, {
-        passive: true,
-      });
+    // The player may layer elements over the video, so pointer events are
+    // observed on the container.
+    const surface = video.parentElement ?? video;
 
-      video.addEventListener("touchstart", this.bumpHandler, {
-        passive: true,
-      });
+    surface.addEventListener("mousemove", bump, { passive: true });
+    surface.addEventListener("touchstart", bump, { passive: true });
+    video.addEventListener("play", bump);
+    video.addEventListener("pause", show);
 
-      video.addEventListener("play", this.bumpHandler);
-      video.addEventListener("pause", this.pauseHandler);
-    }
+    this.removeFallbackListeners = () => {
+      surface.removeEventListener("mousemove", bump);
+      surface.removeEventListener("touchstart", bump);
+      video.removeEventListener("play", bump);
+      video.removeEventListener("pause", show);
+    };
 
-    bump();
+    // During playback the controls stay hidden until the pointer moves.
+    if (video.paused) show();
   };
 
   private stopFallbackAutoHide = (): void => {
+    this.removeFallbackListeners?.();
+    this.removeFallbackListeners = null;
+
     if (this.fallbackHideTimer) {
       window.clearTimeout(this.fallbackHideTimer);
       this.fallbackHideTimer = null;

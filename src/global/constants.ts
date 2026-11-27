@@ -14,3 +14,5 @@ export const STORAGE_GOOGLE_USAGE = "googleUsage";
 
 export const GOOGLE_MONTHLY_FREE_LIMIT = 500_000;
 export const GOOGLE_MONTHLY_APP_LIMIT = 450_000;
+
+export const REQUEST_TIMEOUT_MS = 10_000;

@@ -25,6 +25,11 @@ export class TranslationService {
     await this.cache.loadForVideo(videoId);
   };
 
+  // Null unless every text can be answered without calling the provider.
+  getCached = (texts: string[]): string[] | null => {
+    return texts.every(this.cache.has) ? this.cache.resolve(texts) : null;
+  };
+
   translate = async (texts: string[]): Promise<string[]> => {
     const missing = Array.from(
       new Set(texts.filter((text) => !this.cache.has(text))),

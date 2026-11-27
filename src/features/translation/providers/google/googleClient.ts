@@ -1,3 +1,4 @@
+import { REQUEST_TIMEOUT_MS } from "../../../../global/constants";
 import type { TranslateRequestPayload } from "../../../../global/types";
 import { createLogger, initLogging } from "../../../../global/logger";
 
@@ -43,6 +44,7 @@ export const googleTranslateHttp = async (
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   const ms = Date.now() - started;

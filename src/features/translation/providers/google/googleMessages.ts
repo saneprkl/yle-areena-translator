@@ -71,7 +71,11 @@ export const handleGoogleTranslateRequest = async (
 
     const translations = await googleTranslateHttp(key, payload);
 
-    await recordGoogleUsage(payload.texts);
+    // The text is already translated (and billed), so a failed write to the
+    // local counter must not discard it.
+    await recordGoogleUsage(payload.texts).catch((e: unknown) =>
+      log.warn("Failed to record Google usage", e),
+    );
 
     return {
       ok: true,

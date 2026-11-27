@@ -1,6 +1,7 @@
 import { normalize } from "./utils";
 import { getAreenaVideoId } from "./video";
 import { TranslationService } from "../../features/translation/TranslationService";
+import { describeTranslationError } from "../../features/translation/describeTranslationError";
 import type { TranslationProvider } from "../../global/types";
 import { NativeSubtitleHider } from "./nativeSubtitles";
 import { getCueText, pickSubtitleTrack } from "./tracks";
@@ -10,15 +11,19 @@ import { createLogger, initLogging } from "../../global/logger";
 const log = createLogger("areena/TranslatorSession");
 void initLogging();
 
+const RETRY_BASE_MS = 2000;
+const RETRY_MAX_MS = 60_000;
+
 export class TranslatorSession {
   private readonly translationService: TranslationService;
 
   private running = false;
-  private translationDisabled = false;
+
+  private failureCount = 0;
+  private retryAt = 0;
+  private errorNotice = "";
 
   private track: TextTrack | null = null;
-  private prevOnCueChange: ((this: TextTrack, ev: Event) => void) | null = null;
-  private prevTrackMode: TextTrackMode | null = null;
 
   private videoId = getAreenaVideoId();
 
@@ -50,9 +55,8 @@ export class TranslatorSession {
     );
   }
 
-  start = async (): Promise<void> => {
+  start = (): void => {
     this.running = true;
-    this.translationDisabled = false;
 
     log.info("start()", {
       videoId: this.videoId,
@@ -68,8 +72,6 @@ export class TranslatorSession {
 
     this.installTrackWatchers();
     this.requestAttachTrack();
-
-    await Promise.resolve();
   };
 
   stop = (): void => {
@@ -101,7 +103,7 @@ export class TranslatorSession {
       activeCues: t.activeCues?.length ?? 0,
     }));
 
-    log.info(`tracks @ ${where}`, tracks);
+    log.debug(`tracks @ ${where}`, tracks);
   };
 
   private installTrackWatchers = (): void => {
@@ -176,12 +178,12 @@ export class TranslatorSession {
     const candidate = pickSubtitleTrack(this.video);
 
     if (!candidate) {
-      log.warn("pickSubtitleTrack() returned no candidate");
+      log.debug("pickSubtitleTrack() returned no candidate");
       this.scheduleMissingHint();
       return;
     }
 
-    log.info("pickSubtitleTrack() chose", {
+    log.debug("pickSubtitleTrack() chose", {
       kind: candidate.kind,
       label: candidate.label,
       language: candidate.language,
@@ -208,13 +210,20 @@ export class TranslatorSession {
     return false;
   };
 
+  private handleCueChange = (): void => {
+    log.debug("cuechange fired", {
+      mode: this.track?.mode,
+      cues: this.track?.cues?.length ?? 0,
+      activeCues: this.track?.activeCues?.length ?? 0,
+      currentTime: this.video.currentTime,
+    });
+
+    void this.render();
+  };
+
   private detachTrack = (): void => {
     if (this.track) {
-      this.track.oncuechange = this.prevOnCueChange;
-
-      if (this.prevTrackMode) {
-        this.track.mode = this.prevTrackMode;
-      }
+      this.track.removeEventListener("cuechange", this.handleCueChange);
 
       log.info("detached track", {
         kind: this.track.kind,
@@ -224,8 +233,6 @@ export class TranslatorSession {
     }
 
     this.track = null;
-    this.prevOnCueChange = null;
-    this.prevTrackMode = null;
   };
 
   private attachTrack = async (track: TextTrack): Promise<void> => {
@@ -242,15 +249,12 @@ export class TranslatorSession {
       this.detachTrack();
 
       this.track = track;
-      this.prevTrackMode = track.mode;
-      track.mode = "hidden";
+      this.hider.hideTrack(track);
 
       log.info("attached track", {
         kind: track.kind,
         label: track.label,
         language: track.language,
-        prevMode: this.prevTrackMode,
-        newMode: track.mode,
         cues: track.cues?.length ?? 0,
         activeCues: track.activeCues?.length ?? 0,
       });
@@ -259,18 +263,10 @@ export class TranslatorSession {
 
       await this.translationService.loadForVideo(this.videoId);
 
-      this.prevOnCueChange = track.oncuechange;
+      // The session may have been stopped, or the track dropped, while loading.
+      if (!this.running || this.track !== track) return;
 
-      track.oncuechange = () => {
-        log.info("cuechange fired", {
-          mode: track.mode,
-          cues: track.cues?.length ?? 0,
-          activeCues: track.activeCues?.length ?? 0,
-          currentTime: this.video.currentTime,
-        });
-
-        void this.render();
-      };
+      track.addEventListener("cuechange", this.handleCueChange);
 
       await this.render();
     } finally {
@@ -293,7 +289,7 @@ export class TranslatorSession {
 
       this.showingMissingHint = true;
 
-      log.warn("showing missing subtitle hint");
+      log.info("showing missing subtitle hint");
 
       this.ui.showSubtitle(
         "Waiting for subtitles… (turn subtitles on in the player)",
@@ -324,13 +320,13 @@ export class TranslatorSession {
     this.renderInFlight = true;
 
     try {
-      const active = Array.from(this.track.activeCues ?? []);
+      const track = this.track;
+      const active = Array.from(track.activeCues ?? []);
 
       if (!active.length) {
-        log.info("render(): no active cues", {
-          mode: this.track.mode,
-          cues: this.track.cues?.length ?? 0,
-          activeCues: this.track.activeCues?.length ?? 0,
+        log.debug("render(): no active cues", {
+          mode: track.mode,
+          cues: track.cues?.length ?? 0,
           currentTime: this.video.currentTime,
         });
 
@@ -341,7 +337,7 @@ export class TranslatorSession {
       const rawTexts = active.map(getCueText);
       const originals = rawTexts.map(normalize).filter(Boolean);
 
-      log.info("render(): active cue texts", {
+      log.debug("render(): active cue texts", {
         rawTexts,
         originals,
       });
@@ -352,21 +348,39 @@ export class TranslatorSession {
         return;
       }
 
-      if (this.translationDisabled) {
-        log.warn("translation disabled, showing originals only");
-        this.ui.showSubtitle(originals.join("\n"));
+      // While backing off after a failure, only cached translations are used.
+      if (Date.now() < this.retryAt) {
+        const cached = this.translationService.getCached(originals);
+        this.ui.showSubtitle(cached?.join("\n") ?? this.errorNotice);
         return;
       }
 
       try {
         const translated = await this.translationService.translate(originals);
 
+        // A reply that arrives after stop() or a track switch is stale.
+        if (!this.running || this.track !== track) return;
+
+        this.failureCount = 0;
         this.ui.showSubtitle(translated.join("\n"));
       } catch (err: unknown) {
-        log.error(`${this.provider} translation failed`, err);
+        if (!this.running || this.track !== track) return;
 
-        this.translationDisabled = true;
-        this.ui.showSubtitle(originals.join("\n"));
+        const retryInMs = Math.min(
+          RETRY_BASE_MS * 2 ** this.failureCount,
+          RETRY_MAX_MS,
+        );
+
+        this.failureCount++;
+        this.retryAt = Date.now() + retryInMs;
+        this.errorNotice = describeTranslationError(err, this.provider);
+
+        log.error(
+          `${this.provider} translation failed, retrying in ${retryInMs} ms: ${this.errorNotice}`,
+          err,
+        );
+
+        this.ui.showSubtitle(this.errorNotice);
       }
     } finally {
       this.renderInFlight = false;
