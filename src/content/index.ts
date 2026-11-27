@@ -29,8 +29,9 @@ const enqueue = (task: () => Promise<void>): void => {
 
 // The only place sessions are replaced.
 const applyState = (target: Mounted, state: ToggleState): void => {
-  target.ui.setToggleLabel(state.enabled, state.targetLang);
+  target.ui.setToggleLabel(state.enabled);
   target.ui.setProvider(state.provider);
+  target.ui.setLanguage(state.targetLang);
 
   target.session?.stop();
   target.session = null;
@@ -95,6 +96,12 @@ const mount = (video: HTMLVideoElement): void => {
   ui.setOnProviderChange((provider) => {
     updateState(target, (current) =>
       current.provider === provider ? null : { ...current, provider },
+    );
+  });
+
+  ui.setOnLanguageChange((targetLang) => {
+    updateState(target, (current) =>
+      current.targetLang === targetLang ? null : { ...current, targetLang },
     );
   });
 

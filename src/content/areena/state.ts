@@ -1,9 +1,13 @@
+import {
+  DEFAULT_LANGUAGE,
+  findLanguage,
+} from "../../features/translation/languages";
 import { STORAGE_STATE_KEY } from "../../global/constants";
 import type { ToggleState, TranslationProvider } from "../../global/types";
 
 const DEFAULT_STATE: ToggleState = {
   enabled: false,
-  targetLang: "EN",
+  targetLang: DEFAULT_LANGUAGE,
   provider: "deepl",
 };
 
@@ -27,7 +31,9 @@ export const loadState = async (): Promise<ToggleState> => {
 
   return {
     enabled: v.enabled,
-    targetLang: v.targetLang,
+    targetLang: findLanguage(v.targetLang)
+      ? v.targetLang
+      : DEFAULT_STATE.targetLang,
     provider: isTranslationProvider(v.provider)
       ? v.provider
       : DEFAULT_STATE.provider,

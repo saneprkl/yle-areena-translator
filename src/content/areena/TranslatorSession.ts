@@ -2,6 +2,7 @@ import { normalize } from "./utils";
 import { getAreenaVideoId } from "./video";
 import { TranslationService } from "../../features/translation/TranslationService";
 import { describeTranslationError } from "../../features/translation/describeTranslationError";
+import { toSourceLanguage } from "../../features/translation/languages";
 import type { TranslationProvider } from "../../global/types";
 import { NativeSubtitleHider } from "./nativeSubtitles";
 import { getCueText, pickSubtitleTrack } from "./tracks";
@@ -14,6 +15,16 @@ void initLogging();
 const RETRY_BASE_MS = 2000;
 const RETRY_MAX_MS = 60_000;
 
+// When an untranslated line is due within the trigger window, everything in the
+// longer window is translated in one request.
+const PREFETCH_TRIGGER_S = 10;
+const PREFETCH_AHEAD_S = 30;
+const PREFETCH_MAX_TEXTS = 40;
+
+const toTexts = (cues: TextTrackCue[]): string[] => {
+  return cues.map(getCueText).map(normalize).filter(Boolean);
+};
+
 export class TranslatorSession {
   private readonly translationService: TranslationService;
 
@@ -24,6 +35,9 @@ export class TranslatorSession {
   private errorNotice = "";
 
   private track: TextTrack | null = null;
+  // True once cached translations are loaded for the attached track.
+  private trackReady = false;
+  private prefetching = false;
 
   private videoId = getAreenaVideoId();
 
@@ -115,6 +129,7 @@ export class TranslatorSession {
     const handler = () => {
       this.logTracks("watcher");
       this.requestAttachTrack();
+      void this.prefetch();
     };
 
     this.tracksHandler = handler;
@@ -233,6 +248,7 @@ export class TranslatorSession {
     }
 
     this.track = null;
+    this.trackReady = false;
   };
 
   private attachTrack = async (track: TextTrack): Promise<void> => {
@@ -266,6 +282,7 @@ export class TranslatorSession {
       // The session may have been stopped, or the track dropped, while loading.
       if (!this.running || this.track !== track) return;
 
+      this.trackReady = true;
       track.addEventListener("cuechange", this.handleCueChange);
 
       await this.render();
@@ -334,17 +351,21 @@ export class TranslatorSession {
         return;
       }
 
-      const rawTexts = active.map(getCueText);
-      const originals = rawTexts.map(normalize).filter(Boolean);
+      const originals = toTexts(active);
 
-      log.debug("render(): active cue texts", {
-        rawTexts,
-        originals,
-      });
+      log.debug("render(): active cue texts", { originals });
 
       if (!originals.length) {
         log.warn("render(): cue text existed but normalized to empty");
         this.ui.hideSubtitle();
+        return;
+      }
+
+      const sourceLang = toSourceLanguage(track.language);
+
+      // The subtitles are already in the chosen language.
+      if (sourceLang === this.targetLang) {
+        this.ui.showSubtitle(originals.join("\n"));
         return;
       }
 
@@ -356,7 +377,10 @@ export class TranslatorSession {
       }
 
       try {
-        const translated = await this.translationService.translate(originals);
+        const translated = await this.translationService.translate(
+          originals,
+          sourceLang,
+        );
 
         // A reply that arrives after stop() or a track switch is stale.
         if (!this.running || this.track !== track) return;
@@ -366,20 +390,7 @@ export class TranslatorSession {
       } catch (err: unknown) {
         if (!this.running || this.track !== track) return;
 
-        const retryInMs = Math.min(
-          RETRY_BASE_MS * 2 ** this.failureCount,
-          RETRY_MAX_MS,
-        );
-
-        this.failureCount++;
-        this.retryAt = Date.now() + retryInMs;
-        this.errorNotice = describeTranslationError(err, this.provider);
-
-        log.error(
-          `${this.provider} translation failed, retrying in ${retryInMs} ms: ${this.errorNotice}`,
-          err,
-        );
-
+        this.registerFailure(err);
         this.ui.showSubtitle(this.errorNotice);
       }
     } finally {
@@ -390,5 +401,64 @@ export class TranslatorSession {
         void this.render();
       }
     }
+  };
+
+  // Translates upcoming lines before they are due, one request at a time.
+  private prefetch = async (): Promise<void> => {
+    const track = this.track;
+
+    if (!this.running || !track || !this.trackReady) return;
+    if (this.prefetching || Date.now() < this.retryAt) return;
+
+    const sourceLang = toSourceLanguage(track.language);
+    if (sourceLang === this.targetLang) return;
+
+    const soon = this.upcomingTexts(track, PREFETCH_TRIGGER_S);
+    if (!this.translationService.findMissing(soon).length) return;
+
+    const batch = this.translationService
+      .findMissing(this.upcomingTexts(track, PREFETCH_AHEAD_S))
+      .slice(0, PREFETCH_MAX_TEXTS);
+
+    this.prefetching = true;
+
+    try {
+      await this.translationService.translate(batch, sourceLang);
+      this.failureCount = 0;
+    } catch (err: unknown) {
+      if (this.running && this.track === track) this.registerFailure(err);
+    } finally {
+      this.prefetching = false;
+    }
+  };
+
+  // The texts of cues showing now or starting within the given time.
+  private upcomingTexts = (track: TextTrack, seconds: number): string[] => {
+    const now = this.video.currentTime;
+
+    return toTexts(
+      Array.from(track.cues ?? []).filter(
+        (cue) => cue.endTime > now && cue.startTime <= now + seconds,
+      ),
+    );
+  };
+
+  private registerFailure = (err: unknown): void => {
+    // Requests that fail together count as one failure.
+    if (Date.now() < this.retryAt) return;
+
+    const retryInMs = Math.min(
+      RETRY_BASE_MS * 2 ** this.failureCount,
+      RETRY_MAX_MS,
+    );
+
+    this.failureCount++;
+    this.retryAt = Date.now() + retryInMs;
+    this.errorNotice = describeTranslationError(err, this.provider);
+
+    log.error(
+      `${this.provider} translation failed, retrying in ${retryInMs} ms: ${this.errorNotice}`,
+      err,
+    );
   };
 }

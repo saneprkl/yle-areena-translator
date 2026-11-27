@@ -1,3 +1,7 @@
+import {
+  findLanguage,
+  LANGUAGES,
+} from "../../../features/translation/languages";
 import type { TranslationProvider } from "../../../global/types";
 import { SubtitleOverlay } from "./SubtitleOverlay/SubtitleOverlay";
 
@@ -8,6 +12,7 @@ export class AreenaUI {
 
   private toggleBtn: HTMLButtonElement | null = null;
   private providerSelect: HTMLSelectElement | null = null;
+  private languageSelect: HTMLSelectElement | null = null;
   private toggleHost: HTMLDivElement | null = null;
 
   private fallbackHideTimer: number | null = null;
@@ -16,6 +21,8 @@ export class AreenaUI {
   private onProviderChange:
     | ((provider: TranslationProvider) => void | Promise<void>)
     | null = null;
+  private onLanguageChange: ((code: string) => void | Promise<void>) | null =
+    null;
 
   private boundVideo: HTMLVideoElement | null = null;
 
@@ -42,6 +49,8 @@ export class AreenaUI {
     this.root.style.inset = "0";
     this.root.style.zIndex = "2147483647";
     this.root.style.pointerEvents = "none";
+    // Lets the subtitle size follow the width of the player.
+    this.root.style.containerType = "inline-size";
     parent.appendChild(this.root);
 
     this.subtitle = new SubtitleOverlay();
@@ -68,32 +77,14 @@ export class AreenaUI {
     this.toggleBtn.textContent = "Translate: OFF";
     this.toggleBtn.onclick = () => void this.onToggle?.();
 
-    this.providerSelect = document.createElement("select");
-    this.providerSelect.id = "areena-translation-provider";
-    this.providerSelect.setAttribute("aria-label", "Translation provider");
-    this.providerSelect.title = "Translation provider";
-    this.providerSelect.style.padding = "6px 8px";
-    this.providerSelect.style.borderRadius = "999px";
-    this.providerSelect.style.border = "1px solid rgba(255,255,255,0.28)";
-    this.providerSelect.style.background = "rgba(0,0,0,0.35)";
-    this.providerSelect.style.color = "#fff";
-    this.providerSelect.style.fontFamily =
-      'system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans", Arial, sans-serif';
-    this.providerSelect.style.fontSize = "13px";
-    this.providerSelect.style.fontWeight = "700";
-    this.providerSelect.style.cursor = "pointer";
-    this.providerSelect.style.pointerEvents = "auto";
-    this.providerSelect.style.userSelect = "none";
-
-    const deeplOption = document.createElement("option");
-    deeplOption.value = "deepl";
-    deeplOption.textContent = "DeepL";
-
-    const googleOption = document.createElement("option");
-    googleOption.value = "google";
-    googleOption.textContent = "Google";
-
-    this.providerSelect.append(deeplOption, googleOption);
+    this.providerSelect = this.createSelect(
+      "areena-translation-provider",
+      "Translation provider",
+      [
+        ["deepl", "DeepL"],
+        ["google", "Google"],
+      ],
+    );
 
     this.providerSelect.onchange = () => {
       const provider = this.providerSelect?.value;
@@ -101,6 +92,18 @@ export class AreenaUI {
       if (provider === "deepl" || provider === "google") {
         void this.onProviderChange?.(provider);
       }
+    };
+
+    this.languageSelect = this.createSelect(
+      "areena-translation-language",
+      "Translation language",
+      LANGUAGES.map(({ code, label }) => [code, label]),
+    );
+
+    this.languageSelect.onchange = () => {
+      const code = this.languageSelect?.value;
+
+      if (code) void this.onLanguageChange?.(code);
     };
 
     this.reattachToggle(video);
@@ -122,6 +125,7 @@ export class AreenaUI {
 
     this.toggleBtn?.remove();
     this.providerSelect?.remove();
+    this.languageSelect?.remove();
     this.toggleHost?.remove();
     this.subtitle?.destroy();
     this.root?.remove();
@@ -130,9 +134,11 @@ export class AreenaUI {
     this.subtitle = null;
     this.toggleBtn = null;
     this.providerSelect = null;
+    this.languageSelect = null;
     this.toggleHost = null;
     this.onToggle = null;
     this.onProviderChange = null;
+    this.onLanguageChange = null;
     this.boundVideo = null;
   };
 
@@ -147,11 +153,52 @@ export class AreenaUI {
       .querySelectorAll("#areena-translation-provider")
       .forEach((n) => n.remove());
 
+    document
+      .querySelectorAll("#areena-translation-language")
+      .forEach((n) => n.remove());
+
     document.querySelectorAll("#areena-deepl-subs").forEach((n) => n.remove());
 
     document
       .querySelectorAll('[data-areena-deepl-host="1"]')
       .forEach((n) => n.remove());
+  };
+
+  private createSelect = (
+    id: string,
+    label: string,
+    options: [value: string, text: string][],
+  ): HTMLSelectElement => {
+    const select = document.createElement("select");
+    select.id = id;
+    select.setAttribute("aria-label", label);
+    select.title = label;
+
+    Object.assign(select.style, {
+      padding: "6px 8px",
+      borderRadius: "999px",
+      border: "1px solid rgba(255,255,255,0.28)",
+      background: "rgba(0,0,0,0.35)",
+      color: "#fff",
+      fontFamily:
+        'system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans", Arial, sans-serif',
+      fontSize: "13px",
+      fontWeight: "700",
+      cursor: "pointer",
+      pointerEvents: "auto",
+      userSelect: "none",
+    });
+
+    for (const [value, text] of options) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      // The open list does not inherit the translucent background.
+      option.style.color = "#000";
+      select.appendChild(option);
+    }
+
+    return select;
   };
 
   private startObserving = (video: HTMLVideoElement): void => {
@@ -183,12 +230,14 @@ export class AreenaUI {
     this.onProviderChange = fn;
   };
 
-  setToggleLabel = (enabled: boolean, targetLang: string): void => {
+  setOnLanguageChange = (fn: (code: string) => void | Promise<void>): void => {
+    this.onLanguageChange = fn;
+  };
+
+  setToggleLabel = (enabled: boolean): void => {
     if (!this.toggleBtn) return;
 
-    this.toggleBtn.textContent = enabled
-      ? `Translate: ON (${targetLang})`
-      : "Translate: OFF";
+    this.toggleBtn.textContent = enabled ? "Translate: ON" : "Translate: OFF";
 
     this.toggleBtn.style.outline = enabled
       ? "2px solid rgba(80,200,120,0.9)"
@@ -201,6 +250,12 @@ export class AreenaUI {
     this.providerSelect.value = provider;
   };
 
+  setLanguage = (code: string): void => {
+    if (this.languageSelect) this.languageSelect.value = code;
+
+    this.subtitle?.setLanguage(findLanguage(code)?.google ?? "");
+  };
+
   showSubtitle = (text: string): void => {
     this.subtitle?.show(text);
   };
@@ -210,7 +265,7 @@ export class AreenaUI {
   };
 
   reattachToggle = (video: HTMLVideoElement): void => {
-    if (!this.root || !this.toggleBtn || !this.providerSelect) return;
+    if (!this.root || !this.toggleBtn) return;
 
     const bar = this.findControlBar(video);
 
@@ -254,15 +309,7 @@ export class AreenaUI {
         bar.insertBefore(this.toggleHost, ref);
       }
 
-      if (this.toggleBtn.parentElement !== this.toggleHost) {
-        this.toggleBtn.remove();
-        this.toggleHost.appendChild(this.toggleBtn);
-      }
-
-      if (this.providerSelect.parentElement !== this.toggleHost) {
-        this.providerSelect.remove();
-        this.toggleHost.appendChild(this.providerSelect);
-      }
+      this.moveControlsInto(this.toggleHost);
 
       this.stopFallbackAutoHide();
       return;
@@ -319,7 +366,7 @@ export class AreenaUI {
   };
 
   private ensureFallbackHost = (): void => {
-    if (!this.root || !this.toggleBtn || !this.providerSelect) return;
+    if (!this.root) return;
 
     if (!this.toggleHost) {
       this.toggleHost = document.createElement("div");
@@ -352,14 +399,18 @@ export class AreenaUI {
         if (host !== this.toggleHost) host.remove();
       });
 
-    if (this.toggleBtn.parentElement !== this.toggleHost) {
-      this.toggleBtn.remove();
-      this.toggleHost.appendChild(this.toggleBtn);
-    }
+    this.moveControlsInto(this.toggleHost);
+  };
 
-    if (this.providerSelect.parentElement !== this.toggleHost) {
-      this.providerSelect.remove();
-      this.toggleHost.appendChild(this.providerSelect);
+  private moveControlsInto = (host: HTMLElement): void => {
+    for (const control of [
+      this.toggleBtn,
+      this.providerSelect,
+      this.languageSelect,
+    ]) {
+      if (control && control.parentElement !== host) {
+        host.appendChild(control);
+      }
     }
   };
 
