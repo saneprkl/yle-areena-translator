@@ -61,7 +61,7 @@ export const ensureGoogleUsageAvailable = async (
   }
 };
 
-export const recordGoogleUsage = async (texts: string[]): Promise<void> => {
+const addGoogleUsage = async (texts: string[]): Promise<void> => {
   const usage = await getGoogleUsage();
   const translatedCharacters = countCharacters(texts);
 
@@ -73,4 +73,14 @@ export const recordGoogleUsage = async (texts: string[]): Promise<void> => {
   await chrome.storage.local.set({
     [STORAGE_GOOGLE_USAGE]: updated,
   });
+};
+
+let usageWrites: Promise<void> = Promise.resolve();
+
+// Writes run one at a time, so overlapping requests cannot lose each other's
+// count.
+export const recordGoogleUsage = (texts: string[]): Promise<void> => {
+  const write = usageWrites.then(() => addGoogleUsage(texts));
+  usageWrites = write.catch(() => undefined);
+  return write;
 };

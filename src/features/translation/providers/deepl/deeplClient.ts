@@ -1,3 +1,4 @@
+import { REQUEST_TIMEOUT_MS } from "../../../../global/constants";
 import type {
   TranslateRequestPayload,
   UsageResponse,
@@ -49,6 +50,7 @@ export const deeplTranslateHttp = async (
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   const ms = Date.now() - started;
@@ -88,6 +90,7 @@ export const deeplUsageHttp = async (
     headers: {
       Authorization: `DeepL-Auth-Key ${key}`,
     },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
   if (!resp.ok) {

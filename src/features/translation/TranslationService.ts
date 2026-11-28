@@ -11,6 +11,9 @@ export class TranslationService {
   private readonly translator: Translator;
   private readonly cache: TranslationCache;
 
+  // Requests in progress, by source text, so no text is requested twice.
+  private readonly pending = new Map<string, Promise<void>>();
+
   constructor(
     private readonly targetLang: string,
     private readonly provider: TranslationProvider,
@@ -25,37 +28,60 @@ export class TranslationService {
     await this.cache.loadForVideo(videoId);
   };
 
-  translate = async (texts: string[]): Promise<string[]> => {
-    const missing = Array.from(
-      new Set(texts.filter((text) => !this.cache.has(text))),
+  findMissing = (texts: string[]): string[] => {
+    return Array.from(new Set(texts.filter((text) => !this.cache.has(text))));
+  };
+
+  // Null unless every text can be answered without calling the provider.
+  getCached = (texts: string[]): string[] | null => {
+    return this.findMissing(texts).length ? null : this.cache.resolve(texts);
+  };
+
+  translate = async (
+    texts: string[],
+    sourceLang?: string,
+  ): Promise<string[]> => {
+    const unrequested = this.findMissing(texts).filter(
+      (text) => !this.pending.has(text),
     );
 
-    log.info("cache status", {
-      textsCount: texts.length,
-      missingCount: missing.length,
-      missing,
-    });
-
-    if (missing.length) {
-      log.info("calling translation provider", {
-        provider: this.provider,
-        targetLang: this.targetLang,
-        missing,
+    if (unrequested.length) {
+      const request = this.request(unrequested, sourceLang).finally(() => {
+        for (const text of unrequested) this.pending.delete(text);
       });
 
-      const translated = await this.translator.translate(
-        missing,
-        this.targetLang,
-      );
-
-      log.info("translation provider returned", {
-        provider: this.provider,
-        translated,
-      });
-
-      this.cache.setTranslations(missing, translated);
+      for (const text of unrequested) this.pending.set(text, request);
     }
 
+    await Promise.all(
+      texts.map((text) => this.pending.get(text) ?? Promise.resolve()),
+    );
+
     return this.cache.resolve(texts);
+  };
+
+  private request = async (
+    texts: string[],
+    sourceLang?: string,
+  ): Promise<void> => {
+    log.info("calling translation provider", {
+      provider: this.provider,
+      sourceLang: sourceLang ?? null,
+      targetLang: this.targetLang,
+      texts,
+    });
+
+    const translated = await this.translator.translate(
+      texts,
+      this.targetLang,
+      sourceLang,
+    );
+
+    log.info("translation provider returned", {
+      provider: this.provider,
+      translated,
+    });
+
+    this.cache.setTranslations(texts, translated);
   };
 }

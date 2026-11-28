@@ -1,0 +1,3 @@
+dist/
+# Rewritten by scripts/bumpVersion.ts, which formats JSON differently.
+static/manifest.json

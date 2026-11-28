@@ -23,9 +23,11 @@ const levelRank: Record<LogLevel, number> = {
   debug: 3,
 };
 
+// Quiet by default in the extension. Build scripts run in Node, where there is
+// no extension storage to opt in with.
 const DEFAULT_SETTINGS: LogSettings = {
   enabled: true,
-  level: "debug",
+  level: typeof chrome === "undefined" ? "info" : "warn",
 };
 
 const cache: LogSettings = { ...DEFAULT_SETTINGS };
@@ -86,6 +88,12 @@ const safeMeta = (meta: unknown): unknown => {
           k.includes("authorization")
         )
           return "[REDACTED]";
+
+        // Error properties are not enumerable and would serialize as {}.
+        if (value instanceof Error) {
+          const { name, message, stack } = value;
+          return { name, message, stack };
+        }
 
         const passthrough: unknown = value;
         return passthrough;

@@ -4,8 +4,8 @@ const log = createLogger("content/areena/nativesubtitles");
 void initLogging();
 
 export class NativeSubtitleHider {
-  private savedTrackModes: Array<{ track: TextTrack; mode: TextTrackMode }> =
-    [];
+  // The mode each track returns to on restore: the last one we did not set.
+  private savedTrackModes = new Map<TextTrack, TextTrackMode>();
   private enforceHiddenTimer: number | null = null;
   private hideNativeStyleEl: HTMLStyleElement | null = null;
 
@@ -21,29 +21,14 @@ export class NativeSubtitleHider {
     }));
     log.info("hide(): current text tracks", tracks);
 
-    this.savedTrackModes = [];
-    for (const t of Array.from(video.textTracks ?? [])) {
-      if (t.kind === "subtitles" || t.kind === "captions") {
-        this.savedTrackModes.push({ track: t, mode: t.mode });
-        t.mode = "hidden";
-      }
-    }
+    this.savedTrackModes.clear();
+    this.hideAllTracks(video);
 
     if (this.enforceHiddenTimer) window.clearInterval(this.enforceHiddenTimer);
-    this.enforceHiddenTimer = window.setInterval(() => {
-      for (const t of Array.from(video.textTracks ?? [])) {
-        if (t.kind === "subtitles" || t.kind === "captions") {
-          if (t.mode !== "hidden") {
-            log.debug("forcing track to hidden", {
-              label: t.label,
-              language: t.language,
-              fromMode: t.mode,
-            });
-            t.mode = "hidden";
-          }
-        }
-      }
-    }, 500);
+    this.enforceHiddenTimer = window.setInterval(
+      () => this.hideAllTracks(video),
+      500,
+    );
 
     if (!this.hideNativeStyleEl) {
       this.hideNativeStyleEl = document.createElement("style");
@@ -67,23 +52,50 @@ export class NativeSubtitleHider {
     document.documentElement.classList.add("areena-deepl-hide-native-subs");
   };
 
+  // Every mode change goes through here, so the original is always recorded.
+  hideTrack = (track: TextTrack): void => {
+    if (!this.savedTrackModes.has(track) || track.mode !== "hidden") {
+      this.savedTrackModes.set(track, track.mode);
+    }
+
+    if (track.mode !== "hidden") {
+      log.debug("forcing track to hidden", {
+        label: track.label,
+        language: track.language,
+        fromMode: track.mode,
+      });
+      track.mode = "hidden";
+    }
+  };
+
   restore = (): void => {
     if (this.enforceHiddenTimer) {
       window.clearInterval(this.enforceHiddenTimer);
       this.enforceHiddenTimer = null;
     }
 
-    for (const { track, mode } of this.savedTrackModes) {
+    for (const [track, mode] of this.savedTrackModes) {
+      // A mode other than "hidden" was set after our last check; keep it.
+      if (track.mode !== "hidden") continue;
+
       try {
         track.mode = mode;
       } catch (e: unknown) {
         log.warn("Failed to restore native subtitle track mode", e);
       }
     }
-    this.savedTrackModes = [];
+    this.savedTrackModes.clear();
 
     document.documentElement.classList.remove("areena-deepl-hide-native-subs");
     this.hideNativeStyleEl?.remove();
     this.hideNativeStyleEl = null;
+  };
+
+  private hideAllTracks = (video: HTMLVideoElement): void => {
+    for (const t of Array.from(video.textTracks ?? [])) {
+      if (t.kind === "subtitles" || t.kind === "captions") {
+        this.hideTrack(t);
+      }
+    }
   };
 }
