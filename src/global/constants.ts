@@ -3,6 +3,7 @@ export const STORAGE_DEEPL_ENDPOINT = "deeplEndpoint";
 export const STORAGE_GOOGLE_KEY = "googleKey";
 
 export const STORAGE_STATE_KEY = "areenaDeeplState";
+export const STORAGE_PINNED_LANGUAGES = "pinnedLanguages";
 
 export const CACHE_PREFIX = "deeplCache";
 export const CACHE_VERSION = 1;

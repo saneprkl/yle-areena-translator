@@ -17,6 +17,7 @@ export const LANGUAGES: readonly Language[] = [
   { code: "ET", label: "Eesti", deepl: "ET", google: "et" },
   { code: "FI", label: "Suomi", deepl: "FI", google: "fi" },
   { code: "FR", label: "Français", deepl: "FR", google: "fr" },
+  { code: "HU", label: "Magyar", deepl: "HU", google: "hu" },
   { code: "IT", label: "Italiano", deepl: "IT", google: "it" },
   { code: "NL", label: "Nederlands", deepl: "NL", google: "nl" },
   { code: "NB", label: "Norsk", deepl: "NB", google: "no" },

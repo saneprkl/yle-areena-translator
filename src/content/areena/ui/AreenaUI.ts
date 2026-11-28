@@ -1,9 +1,85 @@
 import {
   findLanguage,
   LANGUAGES,
+  type Language,
 } from "../../../features/translation/languages";
 import type { TranslationProvider } from "../../../global/types";
+import { ControlsKeepAlive } from "./ControlsKeepAlive";
 import { SubtitleOverlay } from "./SubtitleOverlay/SubtitleOverlay";
+
+// How long the floating controls stay visible after the pointer stops.
+const FALLBACK_HIDE_MS = 4000;
+
+// Appearance shared by the controls next to the toggle button.
+const CONTROL_STYLE: Partial<CSSStyleDeclaration> = {
+  padding: "6px 8px",
+  borderRadius: "999px",
+  border: "1px solid rgba(255,255,255,0.28)",
+  background: "rgba(0,0,0,0.35)",
+  color: "#fff",
+  fontFamily:
+    'system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans", Arial, sans-serif',
+  fontSize: "13px",
+  fontWeight: "700",
+  cursor: "pointer",
+  pointerEvents: "auto",
+  userSelect: "none",
+};
+
+// The select's translucent background and white text would leave the open list
+// hard to read, so list entries set both colours themselves.
+const applyListColors = (el: HTMLElement): void => {
+  el.style.color = "#fff";
+  el.style.backgroundColor = "#1c1c1c";
+};
+
+const createOption = (value: string, text: string): HTMLOptionElement => {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = text;
+  applyListColors(option);
+  return option;
+};
+
+const createLanguageGroup = (
+  label: string,
+  languages: readonly Language[],
+): HTMLOptGroupElement => {
+  const group = document.createElement("optgroup");
+  group.label = label;
+  applyListColors(group);
+  group.append(...languages.map((l) => createOption(l.code, l.label)));
+  return group;
+};
+
+// Drawn rather than typed, because the position of a text star within its line
+// depends on the font. The points are centred in the 24 x 24 view box.
+const createStarIcon = (): SVGSVGElement => {
+  const ns = "http://www.w3.org/2000/svg";
+
+  const icon = document.createElementNS(ns, "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  Object.assign(icon.style, {
+    display: "block",
+    width: "16px",
+    height: "16px",
+    flex: "0 0 auto",
+  });
+
+  const star = document.createElementNS(ns, "polygon");
+  star.setAttribute(
+    "points",
+    "12,2.95 14.47,9.55 21.51,9.86 15.99,14.25 17.88,21.04 " +
+      "12,17.15 6.12,21.04 8.01,14.25 2.49,9.86 9.53,9.55",
+  );
+  star.setAttribute("stroke", "currentColor");
+  star.setAttribute("stroke-width", "1.8");
+  star.setAttribute("stroke-linejoin", "round");
+  icon.appendChild(star);
+
+  return icon;
+};
 
 export class AreenaUI {
   private root: HTMLDivElement | null = null;
@@ -13,9 +89,12 @@ export class AreenaUI {
   private toggleBtn: HTMLButtonElement | null = null;
   private providerSelect: HTMLSelectElement | null = null;
   private languageSelect: HTMLSelectElement | null = null;
+  private pinBtn: HTMLButtonElement | null = null;
+  private pinnedLanguages: string[] = [];
   private toggleHost: HTMLDivElement | null = null;
 
   private fallbackHideTimer: number | null = null;
+  private readonly keepAlive = new ControlsKeepAlive();
 
   private onToggle: (() => void | Promise<void>) | null = null;
   private onProviderChange:
@@ -23,6 +102,7 @@ export class AreenaUI {
     | null = null;
   private onLanguageChange: ((code: string) => void | Promise<void>) | null =
     null;
+  private onTogglePin: ((code: string) => void | Promise<void>) | null = null;
 
   private boundVideo: HTMLVideoElement | null = null;
 
@@ -80,10 +160,10 @@ export class AreenaUI {
     this.providerSelect = this.createSelect(
       "areena-translation-provider",
       "Translation provider",
-      [
-        ["deepl", "DeepL"],
-        ["google", "Google"],
-      ],
+    );
+    this.providerSelect.append(
+      createOption("deepl", "DeepL"),
+      createOption("google", "Google"),
     );
 
     this.providerSelect.onchange = () => {
@@ -97,14 +177,45 @@ export class AreenaUI {
     this.languageSelect = this.createSelect(
       "areena-translation-language",
       "Translation language",
-      LANGUAGES.map(({ code, label }) => [code, label]),
     );
+    this.renderLanguageOptions();
 
     this.languageSelect.onchange = () => {
       const code = this.languageSelect?.value;
 
       if (code) void this.onLanguageChange?.(code);
+      this.updatePinButton();
     };
+
+    this.pinBtn = document.createElement("button");
+    this.pinBtn.id = "areena-translation-pin";
+    this.pinBtn.type = "button";
+    Object.assign(this.pinBtn.style, CONTROL_STYLE, {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      boxSizing: "border-box",
+      width: "32px",
+      height: "32px",
+      padding: "0",
+      flex: "0 0 auto",
+    });
+    this.pinBtn.appendChild(createStarIcon());
+    this.pinBtn.onclick = () => {
+      const code = this.languageSelect?.value;
+
+      if (code) void this.onTogglePin?.(code);
+    };
+    this.updatePinButton();
+
+    for (const control of [
+      this.toggleBtn,
+      this.providerSelect,
+      this.languageSelect,
+      this.pinBtn,
+    ]) {
+      this.keepAlive.watch(control);
+    }
 
     this.reattachToggle(video);
     this.startObserving(video);
@@ -112,6 +223,7 @@ export class AreenaUI {
 
   destroy = (): void => {
     this.stopFallbackAutoHide();
+    this.keepAlive.stop();
 
     if (this.domObserver) {
       this.domObserver.disconnect();
@@ -126,6 +238,7 @@ export class AreenaUI {
     this.toggleBtn?.remove();
     this.providerSelect?.remove();
     this.languageSelect?.remove();
+    this.pinBtn?.remove();
     this.toggleHost?.remove();
     this.subtitle?.destroy();
     this.root?.remove();
@@ -135,10 +248,13 @@ export class AreenaUI {
     this.toggleBtn = null;
     this.providerSelect = null;
     this.languageSelect = null;
+    this.pinBtn = null;
+    this.pinnedLanguages = [];
     this.toggleHost = null;
     this.onToggle = null;
     this.onProviderChange = null;
     this.onLanguageChange = null;
+    this.onTogglePin = null;
     this.boundVideo = null;
   };
 
@@ -157,6 +273,10 @@ export class AreenaUI {
       .querySelectorAll("#areena-translation-language")
       .forEach((n) => n.remove());
 
+    document
+      .querySelectorAll("#areena-translation-pin")
+      .forEach((n) => n.remove());
+
     document.querySelectorAll("#areena-deepl-subs").forEach((n) => n.remove());
 
     document
@@ -164,42 +284,12 @@ export class AreenaUI {
       .forEach((n) => n.remove());
   };
 
-  private createSelect = (
-    id: string,
-    label: string,
-    options: [value: string, text: string][],
-  ): HTMLSelectElement => {
+  private createSelect = (id: string, label: string): HTMLSelectElement => {
     const select = document.createElement("select");
     select.id = id;
     select.setAttribute("aria-label", label);
     select.title = label;
-
-    Object.assign(select.style, {
-      padding: "6px 8px",
-      borderRadius: "999px",
-      border: "1px solid rgba(255,255,255,0.28)",
-      background: "rgba(0,0,0,0.35)",
-      color: "#fff",
-      fontFamily:
-        'system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans", Arial, sans-serif',
-      fontSize: "13px",
-      fontWeight: "700",
-      cursor: "pointer",
-      pointerEvents: "auto",
-      userSelect: "none",
-    });
-
-    for (const [value, text] of options) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = text;
-      // Both colours are set: the select's translucent background and white
-      // text would otherwise leave the open list hard to read.
-      option.style.color = "#fff";
-      option.style.backgroundColor = "#1c1c1c";
-      select.appendChild(option);
-    }
-
+    Object.assign(select.style, CONTROL_STYLE);
     return select;
   };
 
@@ -236,6 +326,16 @@ export class AreenaUI {
     this.onLanguageChange = fn;
   };
 
+  setOnTogglePin = (fn: (code: string) => void | Promise<void>): void => {
+    this.onTogglePin = fn;
+  };
+
+  setPinnedLanguages = (codes: string[]): void => {
+    this.pinnedLanguages = codes;
+    this.renderLanguageOptions();
+    this.updatePinButton();
+  };
+
   setToggleLabel = (enabled: boolean): void => {
     if (!this.toggleBtn) return;
 
@@ -256,6 +356,7 @@ export class AreenaUI {
     if (this.languageSelect) this.languageSelect.value = code;
 
     this.subtitle?.setLanguage(findLanguage(code)?.google ?? "");
+    this.updatePinButton();
   };
 
   showSubtitle = (text: string): void => {
@@ -409,11 +510,59 @@ export class AreenaUI {
       this.toggleBtn,
       this.providerSelect,
       this.languageSelect,
+      this.pinBtn,
     ]) {
       if (control && control.parentElement !== host) {
         host.appendChild(control);
       }
     }
+  };
+
+  // Pinned languages come first; each language is listed once.
+  private renderLanguageOptions = (): void => {
+    const select = this.languageSelect;
+    if (!select) return;
+
+    const selected = select.value;
+    const pinned = this.pinnedLanguages.flatMap(
+      (code) => findLanguage(code) ?? [],
+    );
+
+    if (pinned.length) {
+      const others = LANGUAGES.filter((l) => !pinned.includes(l));
+
+      select.replaceChildren(
+        createLanguageGroup("★ Pinned", pinned),
+        createLanguageGroup("Other languages", others),
+      );
+    } else {
+      select.replaceChildren(
+        ...LANGUAGES.map((l) => createOption(l.code, l.label)),
+      );
+    }
+
+    // Rebuilding the list resets the selection.
+    if (selected) select.value = selected;
+  };
+
+  private updatePinButton = (): void => {
+    const button = this.pinBtn;
+    if (!button) return;
+
+    const code = this.languageSelect?.value ?? "";
+    const pinned = this.pinnedLanguages.includes(code);
+    const name = findLanguage(code)?.label ?? "this language";
+
+    // Filled when pinned, outlined otherwise.
+    button
+      .querySelector("polygon")
+      ?.setAttribute("fill", pinned ? "currentColor" : "none");
+    button.style.color = pinned ? "#ffd54a" : "#fff";
+    button.title = pinned
+      ? `Unpin ${name}`
+      : `Pin ${name} to the top of the list`;
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(pinned));
   };
 
   private showFallbackToggle = (): void => {
@@ -440,7 +589,7 @@ export class AreenaUI {
         if (!video.paused) {
           this.hideFallbackToggle();
         }
-      }, 1800);
+      }, FALLBACK_HIDE_MS);
     };
 
     const show = () => this.showFallbackToggle();

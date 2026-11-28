@@ -1,4 +1,9 @@
-import { loadState, saveState } from "./areena/state";
+import {
+  loadPinnedLanguages,
+  loadState,
+  saveState,
+  togglePinnedLanguage,
+} from "./areena/state";
 
 import { TranslatorSession } from "./areena/TranslatorSession";
 import { AreenaUI } from "./areena/ui/AreenaUI";
@@ -103,6 +108,21 @@ const mount = (video: HTMLVideoElement): void => {
     updateState(target, (current) =>
       current.targetLang === targetLang ? null : { ...current, targetLang },
     );
+  });
+
+  // Pinning only reorders the list, so the session is left running.
+  ui.setOnTogglePin((code) => {
+    enqueue(async () => {
+      const pinned = await togglePinnedLanguage(code);
+
+      if (mounted === target) target.ui.setPinnedLanguages(pinned);
+    });
+  });
+
+  enqueue(async () => {
+    const pinned = await loadPinnedLanguages();
+
+    if (mounted === target) target.ui.setPinnedLanguages(pinned);
   });
 
   enqueue(async () => {
